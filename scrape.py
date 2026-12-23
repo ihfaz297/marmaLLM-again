@@ -1,58 +1,38 @@
 #!/usr/bin/env python3
-"""Bangla -> Marma/Burmese scraper.
-
-Rate-limited, resumable, and git-checkpointing. Safe to run locally/Termux
-(checkpoints are skipped outside a git repo) or in GitHub Actions.
-"""
-
-import csv
-import json
-import os
-import random
-import shutil
-import signal
-import subprocess
-import sys
-import time
+import csv, json, os, random, shutil, signal, subprocess, sys, time
 from collections import deque
-
 import requests
 
-# --- CONFIGURATION ---
 API_URL = "https://script.google.com/macros/s/AKfycbyAGBPqxuuqIc2Hgd4yv2-472PGPovNz-fNJ6EZLl3XnASLR-6xhXw5xuRXVJ1uSXrUTQ/exec"
 UID = "research_user_01"
 INPUT_FILE = "words.txt"
 OUTPUT_FILE = "bangla_marma.csv"
 
-DELAY_MIN = 3.0            # jittered delay between words (seconds)
+DELAY_MIN = 3.0
 DELAY_MAX = 5.0
-MAX_PER_MINUTE = 15        # hard cap on requests per rolling 60s window
-COOLDOWN_SECONDS = 70      # wait after API rate-limit error, then one retry
+MAX_PER_MINUTE = 15
+COOLDOWN_SECONDS = 70
 
-MAX_WORDS = 10000          # safety cap (the time budget usually governs)
-BUDGET_SECONDS = 330 * 60  # stop cleanly before the 6h runner hard limit
-CHECKPOINT_EVERY = 100     # git commit+push every N words
-CHECKPOINT_SECONDS = 600   # ...or every 10 minutes, whichever comes first
-# ---------------------
+MAX_WORDS = 10000
+BUDGET_SECONDS = 330 * 60
+CHECKPOINT_EVERY = 100
+CHECKPOINT_SECONDS = 600
 
 _req_times = deque()
 
-
 def throttle():
-    """Enforce MAX_PER_MINUTE requests per rolling 60s window."""
     now = time.time()
     while _req_times and now - _req_times[0] >= 60.0:
         _req_times.popleft()
     if len(_req_times) >= MAX_PER_MINUTE:
         wait = 61.0 - (now - _req_times[0])
         if wait > 0:
-            print(f"  [throttle] {MAX_PER_MINUTE}/min cap hit, waiting {wait:.1f}s", flush=True)
+            print(f"  [throttle] waiting {wait:.1f}s", flush=True)
             time.sleep(wait)
             now = time.time()
             while _req_times and now - _req_times[0] >= 60.0:
                 _req_times.popleft()
     _req_times.append(time.time())
-
 
 def load_already_done(output_path):
     done = set()
@@ -63,9 +43,7 @@ def load_already_done(output_path):
                     done.add(row["bangla"])
     return done
 
-
 def fetch_translation(session, word):
-    """Return data dict, or None if the batch must stop (persistent rate limit)."""
     params = {"q": word, "uid": UID}
     for attempt in (1, 2):
         throttle()
@@ -83,7 +61,6 @@ def fetch_translation(session, word):
             print(f"Network error on '{word}' (attempt {attempt}/2): {e}; wait {wait}s", flush=True)
             time.sleep(wait)
             continue
-
         if isinstance(data, dict) and data.get("status") == "error":
             if attempt == 1:
                 print(f"API rate-limit on '{word}': {data.get('message')}", flush=True)
@@ -95,7 +72,6 @@ def fetch_translation(session, word):
         return data
     return None
 
-
 def extract_fields(data):
     if not isinstance(data, dict) or data.get("status") != "results":
         return "", "", ""
@@ -105,37 +81,29 @@ def extract_fields(data):
     item = results[0]
     return item.get("marma", ""), item.get("burmese", ""), item.get("bangla", "")
 
-
-# --- git checkpointing (no-op outside a git repo / without git) ---
-
 def _in_git_repo():
     return bool(shutil.which("git")) and os.path.isdir(".git")
-
 
 def git_checkpoint(note=""):
     if not _in_git_repo():
         return False
-
     def run(args):
         return subprocess.run(args, capture_output=True, text=True)
-
     try:
         st = run(["git", "status", "--porcelain", "--", OUTPUT_FILE])
         if not st.stdout.strip():
-            return True  # nothing to commit
-
+            return True
         run(["git", "add", "--", OUTPUT_FILE])
         msg = f"scrape: checkpoint {note}".strip()
         c = run(["git", "commit", "-m", msg])
         if c.returncode != 0:
             return False
-
         for attempt in range(3):
             p = run(["git", "push"])
             if p.returncode == 0:
                 print(f"  [git] checkpoint pushed {note}".strip(), flush=True)
                 return True
-            print(f"  [git] push failed, pulling --rebase and retrying...", flush=True)
+            print("  [git] push failed, pulling --rebase...", flush=True)
             pr = run(["git", "pull", "--rebase", "--autostash"])
             if pr.returncode != 0:
                 run(["git", "rebase", "--abort"])
@@ -146,17 +114,14 @@ def git_checkpoint(note=""):
         print(f"  [git] checkpoint error: {e}", flush=True)
         return False
 
-
 def _handle_term(signum, frame):
     print(f"Signal {signum} received — checkpointing and exiting.", flush=True)
     git_checkpoint("sigterm")
     sys.exit(0)
 
-
 def main():
     signal.signal(signal.SIGTERM, _handle_term)
     signal.signal(signal.SIGINT, _handle_term)
-
     start_time = time.time()
     last_checkpoint = start_time
 
@@ -182,11 +147,9 @@ def main():
         for word in words:
             if word in done_words:
                 continue
-
             if MAX_WORDS and processed >= MAX_WORDS:
                 stop_reason = f"batch limit ({MAX_WORDS})"
                 break
-
             if time.time() - start_time > BUDGET_SECONDS:
                 stop_reason = "time budget"
                 print("Time budget reached — stopping cleanly.", flush=True)
@@ -221,14 +184,8 @@ def main():
             time.sleep(random.uniform(DELAY_MIN, DELAY_MAX))
 
     git_checkpoint(f"final ({processed} processed, stop: {stop_reason})")
-
     if processed:
-        print(
-            f"Run done: {processed} words, {hits} hits ({100 * hits / processed:.0f}% yield), "
-            f"stop: {stop_reason}, elapsed: {(time.time() - start_time) / 60:.1f} min",
-            flush=True,
-        )
-
+        print(f"Run done: {processed} words, {hits} hits ({100*hits/processed:.0f}% yield), stop: {stop_reason}, elapsed: {(time.time()-start_time)/60:.1f} min", flush=True)
 
 if __name__ == "__main__":
     main()
