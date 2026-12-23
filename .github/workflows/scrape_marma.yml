@@ -1,41 +1,42 @@
-name: Batch Scrape Bangla to Marma
+name: scrape-bangla-marma
 
 on:
+  workflow_dispatch:
   schedule:
-    # Runs every 6 hours (00:00, 06:00, 12:00, 18:00 UTC)
-    - cron: '0 */6 * * *'
-  workflow_dispatch: # Allows manual runs from the Actions tab
+    - cron: "17 * * * *"   # hourly; concurrency chains runs back-to-back
+
+# Never two scrapers at once — new trigger queues, running job is NOT cancelled
+concurrency:
+  group: scrape-bangla-marma
+  cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: write          # required so the bot can push checkpoint commits
 
 jobs:
   scrape:
     runs-on: ubuntu-latest
-
+    timeout-minutes: 350   # hard cap; script self-stops at 330 min with margin
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: "3.12"
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install requests
 
-      - name: Run scraper batch
-        run: python scrape.py
-
-      - name: Commit and push updated CSV
+      - name: Configure git identity
         run: |
-          git config --local user.email "github-actions[bot]@users.noreply.github.com"
-          git config --local user.name "github-actions[bot]"
-          git add bangla_marma.csv
-          if git diff --staged --quiet; then
-            echo "No new rows to commit."
-          else
-            git commit -m "Update bangla_marma.csv with latest batch"
-            git push
-          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Run scraper
+        env:
+          PYTHONUNBUFFERED: "1"   # live log lines in the Actions UI
+        run: python scrape.py
