@@ -3,20 +3,19 @@ name: scrape-bangla-marma
 on:
   workflow_dispatch:
   schedule:
-    - cron: "17 * * * *"   # hourly; concurrency chains runs back-to-back
+    - cron: "17 * * * *"
 
-# Never two scrapers at once — new trigger queues, running job is NOT cancelled
 concurrency:
   group: scrape-bangla-marma
   cancel-in-progress: false
 
 permissions:
-  contents: write          # required so the bot can push checkpoint commits
+  contents: write
 
 jobs:
   scrape:
     runs-on: ubuntu-latest
-    timeout-minutes: 350   # hard cap; script self-stops at 330 min with margin
+    timeout-minutes: 350
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -38,5 +37,5 @@ jobs:
 
       - name: Run scraper
         env:
-          PYTHONUNBUFFERED: "1"   # live log lines in the Actions UI
+          PYTHONUNBUFFERED: "1"
         run: python scrape.py
